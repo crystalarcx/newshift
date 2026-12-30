@@ -18,6 +18,7 @@ interface NavbarProps {
 
 const REDIRECT_PENDING_KEY = 'chimei_auth_redirect_pending';
 let redirectCheckStarted = false;
+let helperIframe: HTMLIFrameElement | null = null;
 
 const isEmbeddedIframe = (): boolean => {
   try {
@@ -30,6 +31,8 @@ const isEmbeddedIframe = (): boolean => {
 const tryRestoreWindowOpen = (): boolean => {
   if (typeof window === 'undefined') return false;
   if (typeof window.open === 'function') return true;
+
+  // 1. Try Window.prototype.open (Firefox / Safari)
   try {
     const protoOpen = typeof Window !== 'undefined' ? Window.prototype?.open : undefined;
     if (typeof protoOpen === 'function') {
@@ -38,11 +41,39 @@ const tryRestoreWindowOpen = (): boolean => {
         writable: true,
         configurable: true,
       });
-      return typeof window.open === 'function';
+      if (typeof window.open === 'function') return true;
     }
   } catch {
-    // window.open may be non-configurable in restricted environments
+    // window.open may be non-configurable
   }
+
+  // 2. Recover native open() from a clean same-origin iframe (Chrome / Edge)
+  try {
+    if (!helperIframe || !document.body.contains(helperIframe)) {
+      helperIframe = document.createElement('iframe');
+      helperIframe.setAttribute('aria-hidden', 'true');
+      helperIframe.tabIndex = -1;
+      helperIframe.className = 'hidden';
+      document.body.appendChild(helperIframe);
+    }
+    const iframeWin = helperIframe.contentWindow;
+    if (iframeWin && typeof iframeWin.open === 'function') {
+      const cleanOpen = iframeWin.open.bind(iframeWin);
+      Object.defineProperty(window, 'open', {
+        value: (url?: string | URL, target?: string, features?: string) =>
+          cleanOpen(url, target, features),
+        writable: true,
+        configurable: true,
+      });
+      if (typeof window.open === 'function') return true;
+    } else if (helperIframe && document.body.contains(helperIframe)) {
+      document.body.removeChild(helperIframe);
+      helperIframe = null;
+    }
+  } catch {
+    // window.open may be locked by a browser extension or restricted WebView
+  }
+
   return false;
 };
 
@@ -59,7 +90,7 @@ const getAuthErrorMessage = (error: unknown): string => {
   const code = (error as { code?: string })?.code;
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('window.open')) {
-    return '目前瀏覽環境不支援彈出視窗 (window.open)，請停用阻擋彈出視窗的擴充套件或改用 Chrome 一般分頁後再登入。';
+    return '偵測到目前瀏覽器的彈出視窗函式 (window.open) 被覆寫或停用（常見於廣告／彈窗封鎖擴充套件或 App 內建瀏覽器），建議改用 Chrome 無痕視窗開啟本頁再登入。';
   }
   switch (code) {
     case 'auth/popup-blocked':
@@ -122,7 +153,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           clearRedirectPending();
           if (!result?.user && !auth.currentUser) {
             setAuthError(
-              'Google 登入跳轉返回後被瀏覽器隱私設定（阻擋第三方 Cookie）清除，導致無法維持登入狀態。建議改用允許彈出視窗的瀏覽器環境（或停用阻擋彈窗的擴充套件／暫時允許第三方 Cookie）後再試。'
+              '偵測到瀏覽器彈出視窗函式被擴充套件或瀏覽環境停用，改用跳轉登入返回後又被第三方 Cookie 限制清除。請先用 Chrome「無痕視窗」開啟本頁再點登入，或暫時停用廣告／彈窗封鎖擴充套件。'
             );
           }
         }
