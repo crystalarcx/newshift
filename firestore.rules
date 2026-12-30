@@ -1,8 +1,105 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Default deny for all unmatched paths
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[A-Za-z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified()
+        && (
+          request.auth.token.email == 'crystalarcx@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // --- Schema Validators ---
+    function isValidScheduleDocument(data) {
+      return data.keys().hasAll(['csvData', 'lastUpdated', 'updatedBy'])
+        && data.keys().hasOnly(['csvData', 'lastUpdated', 'updatedBy'])
+        && data.csvData is string
+        && data.csvData.size() >= 2
+        && data.csvData.size() <= 900000
+        && data.lastUpdated is timestamp
+        && data.lastUpdated == request.time
+        && data.updatedBy is string
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt', 'updatedAt'])
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.role is string
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collections ---
+    match /schedules/{scheduleId} {
+      // General staff fetch the shared global schedule without logging in;
+      // other schedule documents are restricted to verified admins.
+      allow get: if isValidId(scheduleId)
+        && (scheduleId == 'global_schedule' || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(scheduleId)
+        && isValidScheduleDocument(incoming());
+      allow update: if isAdmin()
+        && isValidId(scheduleId)
+        && isValidScheduleDocument(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['csvData', 'lastUpdated', 'updatedBy']);
+      allow delete: if isAdmin() && isValidId(scheduleId);
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn()
+        && isValidId(adminId)
+        && (request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(adminId);
     }
   }
 }

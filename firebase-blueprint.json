@@ -1,25 +1,73 @@
 {
-  "collections": {
-    "schedules": {
-      "schema": {
-        "type": "object",
-        "properties": {
-          "lastUpdated": { "type": "timestamp" },
-          "records": {
-            "type": "array",
-            "items": { "type": "map" }
-          },
-          "shiftSchedule": {
-            "type": "map"
-          },
-          "targetMonth": { "type": "string" }
+  "entities": {
+    "ScheduleDocument": {
+      "title": "ScheduleDocument",
+      "description": "Uploaded global hospital shift schedule stored as a serialized CSV/Excel 2D array.",
+      "type": "object",
+      "properties": {
+        "csvData": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 900000,
+          "description": "JSON-serialized 2D array of schedule cells."
         },
-        "required": ["lastUpdated"]
+        "lastUpdated": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last schedule upload."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the admin who uploaded the schedule."
+        }
       },
-      "securityRules": {
-        "read": "true",
-        "write": "true"
-      }
+      "required": ["csvData", "lastUpdated", "updatedBy"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator record for managing global schedules.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified administrator email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Administrator role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was added."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin was updated."
+        }
+      },
+      "required": ["email", "role", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/schedules/{scheduleId}": {
+      "schema": {
+        "$ref": "#/entities/ScheduleDocument"
+      },
+      "description": "Global hospital schedule documents (e.g., global_schedule)."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Authorized administrator UIDs."
     }
   }
 }

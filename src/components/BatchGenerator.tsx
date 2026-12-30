@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { OvertimeRecord, OvertimeType } from '../types';
 import { Calendar, Plus, Printer, CheckSquare, Square, Clock, AlertCircle, FileText, Sparkles, Filter, Upload, X, CloudUpload, CloudDownload, Loader2, Settings } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db, auth } from '../lib/firebase';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { db, OperationType, handleFirestoreError } from '../lib/firebase';
 import { isWeekendOrHoliday, isCustomHoliday, isUserCustomHoliday, getHolidayName, isWeekend } from '../lib/holidays';
+
+const MAX_SCHEDULE_DATA_LENGTH = 900000;
 
 interface BatchGeneratorProps {
   records: OvertimeRecord[];
@@ -54,13 +56,19 @@ export const BatchGenerator: React.FC<BatchGeneratorProps> = ({
   const [isDownloading, setIsDownloading] = useState(false);
   const [showAdminTools, setShowAdminTools] = useState(false);
 
+  const isPermissionError = (error: unknown): boolean => {
+    const code = (error as { code?: string })?.code;
+    const message = error instanceof Error ? error.message : String(error);
+    return code === 'permission-denied' || message.includes('Missing or insufficient permissions');
+  };
+
   const handleUploadExcelToCloud = async () => {
     if (!db) {
-      alert('Firebase 未正確設定，無法上傳班表。');
+      setImportStatus({ type: 'error', message: 'Firebase 未正確設定，無法上傳班表。' });
       return;
     }
     if (!user) {
-      alert('請先在右上角登入 Google 帳號，才能上傳全院班表。');
+      setImportStatus({ type: 'error', message: '請先在右上角登入管理者 Google 帳號，才能上傳全院班表。' });
       return;
     }
 
@@ -68,20 +76,35 @@ export const BatchGenerator: React.FC<BatchGeneratorProps> = ({
       setImportStatus({ type: 'error', message: '請先選擇並成功讀取 Excel 檔案！' });
       return;
     }
+
+    // JSON stringify the 2D array to bypass Firestore nested array limitations
+    const compressedData = JSON.stringify(csvData);
+    if (compressedData.length > MAX_SCHEDULE_DATA_LENGTH) {
+      setImportStatus({ type: 'error', message: '班表資料過大（超過 900KB 上限），請精簡不需要的欄位後再上傳。' });
+      return;
+    }
     
     setIsUploading(true);
     setImportStatus({ type: 'idle', message: '正在上傳全院班表至雲端...' });
     try {
-      // JSON stringify the 2D array to bypass Firestore array/field limitations easily
-      const compressedData = JSON.stringify(csvData);
       await setDoc(doc(db, 'schedules', 'global_schedule'), {
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: serverTimestamp(),
         csvData: compressedData,
+        updatedBy: user.uid,
       });
       setImportStatus({ type: 'success', message: '全院班表上傳雲端成功！其他同仁現在可以透過人事號帶入班表了。' });
     } catch (error) {
-      console.error('Upload failed:', error);
-      setImportStatus({ type: 'error', message: '上傳失敗，請檢查權限或網路連線。' });
+      if (isPermissionError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.WRITE, 'schedules/global_schedule');
+        } catch {
+          // Structured error logged by handleFirestoreError; display friendly message inline
+        }
+        setImportStatus({ type: 'error', message: '權限不足：僅限管理者帳號上傳全院班表，請確認登入的 Google 帳號。' });
+      } else {
+        console.error('Upload failed:', error);
+        setImportStatus({ type: 'error', message: '上傳失敗，請檢查網路連線後再試一次。' });
+      }
     } finally {
       setIsUploading(false);
     }
@@ -114,8 +137,17 @@ export const BatchGenerator: React.FC<BatchGeneratorProps> = ({
         setImportStatus({ type: 'error', message: '雲端尚無班表資料，請先上傳。' });
       }
     } catch (error: any) {
-      console.warn('Download failed (network issue or offline):', error.message || error);
-      setImportStatus({ type: 'error', message: '下載失敗，請檢查網路連線。' });
+      if (isPermissionError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.GET, 'schedules/global_schedule');
+        } catch {
+          // Structured error logged by handleFirestoreError
+        }
+        setImportStatus({ type: 'error', message: '下載失敗：目前無權限讀取雲端班表。' });
+      } else {
+        console.warn('Download failed (network issue or offline):', error?.message || error);
+        setImportStatus({ type: 'error', message: '下載失敗，請檢查網路連線。' });
+      }
     } finally {
       setIsDownloading(false);
     }

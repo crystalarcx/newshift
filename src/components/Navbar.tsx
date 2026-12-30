@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Clock, FileSpreadsheet, Code, LogIn, LogOut, Loader2, Coins } from 'lucide-react';
+import { Clock, FileSpreadsheet, LogIn, LogOut, Loader2, Coins, AlertCircle, X } from 'lucide-react';
 import { OvertimeRecord } from '../types';
 import { auth, provider } from '../lib/firebase';
 import { signInWithPopup, signOut } from 'firebase/auth';
@@ -16,6 +16,27 @@ interface NavbarProps {
   user: any;
 }
 
+const getAuthErrorMessage = (error: unknown): string => {
+  const code = (error as { code?: string })?.code;
+  switch (code) {
+    case 'auth/popup-blocked':
+      return '登入視窗被瀏覽器封鎖，請允許此網站顯示彈出視窗後再試一次。';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return '已取消 Google 登入視窗。';
+    case 'auth/unauthorized-domain':
+      return '目前網域尚未授權 Google 登入，請聯繫系統管理員設定授權網域。';
+    case 'auth/operation-not-allowed':
+      return 'Google 登入尚未啟用，請聯繫系統管理員檢查驗證設定。';
+    case 'auth/network-request-failed':
+      return '網路連線異常，請確認網路狀態後再試一次。';
+    default: {
+      const detail = code || (error instanceof Error ? error.message : '');
+      return detail ? `登入失敗 (${detail})，請稍後再試。` : '登入失敗，請稍後再試。';
+    }
+  }
+};
+
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   setActiveTab,
@@ -28,18 +49,20 @@ export const Navbar: React.FC<NavbarProps> = ({
   user,
 }) => {
   const [isAuthLoading, setIsAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const handleLogin = async () => {
+    setAuthError(null);
     if (!auth) {
-      alert("Firebase 尚未正確設定或環境變數遺失。");
+      setAuthError('系統驗證服務尚未正確設定，請重新整理頁面後再試。');
       return;
     }
     setIsAuthLoading(true);
     try {
       await signInWithPopup(auth, provider);
     } catch (error) {
-      console.error("Login failed:", error);
-      alert("登入失敗，請稍後再試");
+      console.error('Login failed:', error);
+      setAuthError(getAuthErrorMessage(error));
     } finally {
       setIsAuthLoading(false);
     }
@@ -47,11 +70,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const handleLogout = async () => {
     if (!auth) return;
+    setAuthError(null);
     setIsAuthLoading(true);
     try {
       await signOut(auth);
     } catch (error) {
-      console.error("Logout failed:", error);
+      console.error('Logout failed:', error);
+      setAuthError('登出失敗，請稍後再試。');
     } finally {
       setIsAuthLoading(false);
     }
@@ -135,6 +160,24 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
         </div>
       </div>
+      {authError && (
+        <div className="bg-red-50 border-t border-red-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-3 text-xs sm:text-sm text-red-700">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-600" />
+              <span>{authError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthError(null)}
+              className="text-red-500 hover:text-red-700 transition p-0.5"
+              aria-label="關閉錯誤訊息"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </header>
   );
 };
