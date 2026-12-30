@@ -18,6 +18,7 @@ interface NavbarProps {
 
 const REDIRECT_PENDING_KEY = 'chimei_auth_redirect_pending';
 let redirectCheckStarted = false;
+let helperIframe: HTMLIFrameElement | null = null;
 
 const isEmbeddedIframe = (): boolean => {
   try {
@@ -31,7 +32,7 @@ const tryRestoreWindowOpen = (): boolean => {
   if (typeof window === 'undefined') return false;
   if (typeof window.open === 'function') return true;
 
-  // Try Window.prototype.open (only safe when bound directly to the top window)
+  // 1. Try Window.prototype.open (Firefox / Safari)
   try {
     const protoOpen = typeof Window !== 'undefined' ? Window.prototype?.open : undefined;
     if (typeof protoOpen === 'function') {
@@ -41,6 +42,34 @@ const tryRestoreWindowOpen = (): boolean => {
         configurable: true,
       });
       if (typeof window.open === 'function') return true;
+    }
+  } catch {
+    // window.open may be non-configurable
+  }
+
+  // 2. Recover native open() from a clean same-origin iframe and bind `this`
+  // to the top `window` so popup.opener === window for Firebase Auth handshake.
+  try {
+    if (!helperIframe || !document.body.contains(helperIframe)) {
+      helperIframe = document.createElement('iframe');
+      helperIframe.setAttribute('aria-hidden', 'true');
+      helperIframe.tabIndex = -1;
+      helperIframe.className = 'hidden';
+      document.body.appendChild(helperIframe);
+    }
+    const iframeWin = helperIframe.contentWindow;
+    if (iframeWin && typeof iframeWin.open === 'function') {
+      const nativeOpen = iframeWin.open;
+      Object.defineProperty(window, 'open', {
+        value: (url?: string | URL, target?: string, features?: string) =>
+          nativeOpen.call(window, url, target, features),
+        writable: true,
+        configurable: true,
+      });
+      if (typeof window.open === 'function') return true;
+    } else if (helperIframe && document.body.contains(helperIframe)) {
+      document.body.removeChild(helperIframe);
+      helperIframe = null;
     }
   } catch {
     // window.open may be non-configurable
