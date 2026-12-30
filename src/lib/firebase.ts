@@ -21,21 +21,29 @@ const appletConfigModules = import.meta.glob<FirebaseAppletConfig>(
 );
 const firebaseAppletConfig = Object.values(appletConfigModules)[0];
 
-const hasCustomEnvConfig = Boolean(
-  import.meta.env.VITE_FIREBASE_API_KEY &&
-  import.meta.env.VITE_FIREBASE_PROJECT_ID &&
-  import.meta.env.VITE_FIREBASE_APP_ID
-);
+const cleanEnv = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+};
+
+const envApiKey = cleanEnv(import.meta.env.VITE_FIREBASE_API_KEY);
+const envProjectId = cleanEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID);
+const envAppId = cleanEnv(import.meta.env.VITE_FIREBASE_APP_ID);
+const envAuthDomain = cleanEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN)
+  ?.replace(/^https?:\/\//, '')
+  .replace(/\/+$/, '');
+
+const hasCustomEnvConfig = Boolean(envApiKey && envProjectId && envAppId);
 
 const firebaseConfig: FirebaseAppletConfig | null = hasCustomEnvConfig
   ? {
-      apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-      authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-      storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-      appId: import.meta.env.VITE_FIREBASE_APP_ID,
-      firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID,
+      apiKey: envApiKey,
+      authDomain: envAuthDomain,
+      projectId: envProjectId,
+      storageBucket: cleanEnv(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
+      messagingSenderId: cleanEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+      appId: envAppId,
+      firestoreDatabaseId: cleanEnv(import.meta.env.VITE_FIREBASE_DATABASE_ID),
     }
   : firebaseAppletConfig?.apiKey
     ? firebaseAppletConfig

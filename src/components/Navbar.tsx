@@ -18,7 +18,6 @@ interface NavbarProps {
 
 const REDIRECT_PENDING_KEY = 'chimei_auth_redirect_pending';
 let redirectCheckStarted = false;
-let helperIframe: HTMLIFrameElement | null = null;
 
 const isEmbeddedIframe = (): boolean => {
   try {
@@ -32,7 +31,7 @@ const tryRestoreWindowOpen = (): boolean => {
   if (typeof window === 'undefined') return false;
   if (typeof window.open === 'function') return true;
 
-  // 1. Try Window.prototype.open (Firefox / Safari)
+  // Try Window.prototype.open (only safe when bound directly to the top window)
   try {
     const protoOpen = typeof Window !== 'undefined' ? Window.prototype?.open : undefined;
     if (typeof protoOpen === 'function') {
@@ -45,33 +44,6 @@ const tryRestoreWindowOpen = (): boolean => {
     }
   } catch {
     // window.open may be non-configurable
-  }
-
-  // 2. Recover native open() from a clean same-origin iframe (Chrome / Edge)
-  try {
-    if (!helperIframe || !document.body.contains(helperIframe)) {
-      helperIframe = document.createElement('iframe');
-      helperIframe.setAttribute('aria-hidden', 'true');
-      helperIframe.tabIndex = -1;
-      helperIframe.className = 'hidden';
-      document.body.appendChild(helperIframe);
-    }
-    const iframeWin = helperIframe.contentWindow;
-    if (iframeWin && typeof iframeWin.open === 'function') {
-      const cleanOpen = iframeWin.open.bind(iframeWin);
-      Object.defineProperty(window, 'open', {
-        value: (url?: string | URL, target?: string, features?: string) =>
-          cleanOpen(url, target, features),
-        writable: true,
-        configurable: true,
-      });
-      if (typeof window.open === 'function') return true;
-    } else if (helperIframe && document.body.contains(helperIframe)) {
-      document.body.removeChild(helperIframe);
-      helperIframe = null;
-    }
-  } catch {
-    // window.open may be locked by a browser extension or restricted WebView
   }
 
   return false;
@@ -89,17 +61,19 @@ const isMissingWindowOpenError = (error: unknown): boolean => {
 const getAuthErrorMessage = (error: unknown): string => {
   const code = (error as { code?: string })?.code;
   const message = error instanceof Error ? error.message : String(error);
+  const authDomain = auth?.config?.authDomain || 'unknown';
   if (message.includes('window.open')) {
-    return '偵測到目前瀏覽器的彈出視窗函式 (window.open) 被覆寫或停用（常見於廣告／彈窗封鎖擴充套件或 App 內建瀏覽器），建議改用 Chrome 無痕視窗開啟本頁再登入。';
+    return '偵測到目前瀏覽器的彈出視窗函式 (window.open) 被覆寫或停用（常見於擴充套件或 App 內建瀏覽器），請改用一般 Chrome 並停用阻擋套件後再試。';
   }
   switch (code) {
     case 'auth/popup-blocked':
       return '登入視窗被瀏覽器封鎖，請點選網址列右側允許彈出視窗後再試一次。';
     case 'auth/popup-closed-by-user':
+      return `Google 登入視窗已關閉，但網頁未收到登入回傳結果 (${code} / ${authDomain})。若您有選取帳號，請確認 Firebase 後台已授權目前網域且未被瀏覽器隱私設定阻擋。`;
     case 'auth/cancelled-popup-request':
-      return '已取消 Google 登入視窗。';
+      return '重複點擊了登入按鈕，請稍候再點一次。';
     case 'auth/unauthorized-domain':
-      return '目前網域尚未授權 Google 登入，請聯繫系統管理員設定授權網域。';
+      return `目前網域 (${window.location.hostname}) 尚未在 Firebase (${authDomain}) 的已授權網域清單中，請先至 Firebase 後台新增授權網域。`;
     case 'auth/operation-not-allowed':
       return 'Google 登入尚未啟用，請聯繫系統管理員檢查驗證設定。';
     case 'auth/network-request-failed':
@@ -137,6 +111,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       }
     })();
 
+    if (!wasRedirectPending) return;
+
     const clearRedirectPending = () => {
       try {
         sessionStorage.removeItem(REDIRECT_PENDING_KEY);
@@ -149,13 +125,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       try {
         const result = await getRedirectResult(auth);
         await auth.authStateReady();
-        if (wasRedirectPending) {
-          clearRedirectPending();
-          if (!result?.user && !auth.currentUser) {
-            setAuthError(
-              '偵測到瀏覽器彈出視窗函式被擴充套件或瀏覽環境停用，改用跳轉登入返回後又被第三方 Cookie 限制清除。請先用 Chrome「無痕視窗」開啟本頁再點登入，或暫時停用廣告／彈窗封鎖擴充套件。'
-            );
-          }
+        clearRedirectPending();
+        if (!result?.user && !auth.currentUser) {
+          setAuthError(
+            '偵測到跳轉登入返回後登入狀態被瀏覽器第三方 Cookie 限制清除，請改用支援彈出視窗的瀏覽器環境再試。'
+          );
         }
       } catch (error) {
         clearRedirectPending();
