@@ -16,6 +16,9 @@ interface NavbarProps {
   user: any;
 }
 
+const REDIRECT_PENDING_KEY = 'chimei_auth_redirect_pending';
+let redirectCheckStarted = false;
+
 const isEmbeddedIframe = (): boolean => {
   try {
     return window.self !== window.top;
@@ -24,11 +27,29 @@ const isEmbeddedIframe = (): boolean => {
   }
 };
 
-const isWindowOpenError = (error: unknown): boolean => {
+const tryRestoreWindowOpen = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.open === 'function') return true;
+  try {
+    const protoOpen = typeof Window !== 'undefined' ? Window.prototype?.open : undefined;
+    if (typeof protoOpen === 'function') {
+      Object.defineProperty(window, 'open', {
+        value: protoOpen.bind(window),
+        writable: true,
+        configurable: true,
+      });
+      return typeof window.open === 'function';
+    }
+  } catch {
+    // window.open may be non-configurable in restricted environments
+  }
+  return false;
+};
+
+const isMissingWindowOpenError = (error: unknown): boolean => {
   const code = (error as { code?: string })?.code;
   const message = error instanceof Error ? error.message : String(error);
   return (
-    code === 'auth/popup-blocked' ||
     code === 'auth/operation-not-supported-in-this-environment' ||
     message.includes('window.open')
   );
@@ -38,11 +59,11 @@ const getAuthErrorMessage = (error: unknown): string => {
   const code = (error as { code?: string })?.code;
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('window.open')) {
-    return '目前瀏覽環境不支援彈出視窗 (window.open)，請改用一般電腦瀏覽器分頁開啟（或點擊「在新分頁開啟」）後再登入。';
+    return '目前瀏覽環境不支援彈出視窗 (window.open)，請停用阻擋彈出視窗的擴充套件或改用 Chrome 一般分頁後再登入。';
   }
   switch (code) {
     case 'auth/popup-blocked':
-      return '登入視窗被瀏覽器封鎖，請允許此網站顯示彈出視窗後再試一次。';
+      return '登入視窗被瀏覽器封鎖，請點選網址列右側允許彈出視窗後再試一次。';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return '已取消 Google 登入視窗。';
@@ -74,12 +95,54 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!auth) return;
-    getRedirectResult(auth).catch((error) => {
-      console.error('Redirect login failed:', error);
-      setAuthError(getAuthErrorMessage(error));
-    });
+    if (!auth || redirectCheckStarted) return;
+    redirectCheckStarted = true;
+
+    const wasRedirectPending = (() => {
+      try {
+        return sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })();
+
+    const clearRedirectPending = () => {
+      try {
+        sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    (async () => {
+      try {
+        const result = await getRedirectResult(auth);
+        await auth.authStateReady();
+        if (wasRedirectPending) {
+          clearRedirectPending();
+          if (!result?.user && !auth.currentUser) {
+            setAuthError(
+              'Google 登入跳轉返回後被瀏覽器隱私設定（阻擋第三方 Cookie）清除，導致無法維持登入狀態。建議改用允許彈出視窗的瀏覽器環境（或停用阻擋彈窗的擴充套件／暫時允許第三方 Cookie）後再試。'
+            );
+          }
+        }
+      } catch (error) {
+        clearRedirectPending();
+        console.error('Redirect login failed:', error);
+        setAuthError(getAuthErrorMessage(error));
+      }
+    })();
   }, []);
+
+  const startRedirectLogin = async () => {
+    if (!auth) return;
+    try {
+      sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+    await signInWithRedirect(auth, provider);
+  };
 
   const handleLogin = async () => {
     setAuthError(null);
@@ -88,14 +151,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       return;
     }
 
-    const canUsePopup = typeof window !== 'undefined' && typeof window.open === 'function';
+    const canUsePopup = tryRestoreWindowOpen();
     const inIframe = isEmbeddedIframe();
 
     setIsAuthLoading(true);
     try {
       if (!canUsePopup) {
         if (!inIframe) {
-          await signInWithRedirect(auth, provider);
+          await startRedirectLogin();
           return;
         }
         setAuthError('目前內嵌預覽視窗停用了彈出視窗功能，請點右上角「在新分頁開啟」或直接開啟正式網址再進行 Google 登入。');
@@ -105,9 +168,9 @@ export const Navbar: React.FC<NavbarProps> = ({
       await signInWithPopup(auth, provider);
     } catch (error) {
       console.error('Login failed:', error);
-      if (isWindowOpenError(error) && !inIframe) {
+      if (isMissingWindowOpenError(error) && !inIframe) {
         try {
-          await signInWithRedirect(auth, provider);
+          await startRedirectLogin();
           return;
         } catch (redirectError) {
           console.error('Redirect fallback failed:', redirectError);
