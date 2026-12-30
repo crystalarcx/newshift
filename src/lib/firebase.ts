@@ -1,7 +1,25 @@
+/// <reference types="vite/client" />
 import { initializeApp } from 'firebase/app';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import firebaseAppletConfig from '../../firebase-applet-config.json';
+import { getFirestore, doc, getDocFromServer, Firestore } from 'firebase/firestore';
+import { getAuth, GoogleAuthProvider, Auth } from 'firebase/auth';
+
+interface FirebaseAppletConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+}
+
+// Use import.meta.glob so builds on GitHub/Vercel succeed even when
+// firebase-applet-config.json is excluded by .gitignore.
+const appletConfigModules = import.meta.glob<FirebaseAppletConfig>(
+  '../../firebase-applet-config.json',
+  { eager: true, import: 'default' }
+);
+const firebaseAppletConfig = Object.values(appletConfigModules)[0];
 
 const hasCustomEnvConfig = Boolean(
   import.meta.env.VITE_FIREBASE_API_KEY &&
@@ -9,7 +27,7 @@ const hasCustomEnvConfig = Boolean(
   import.meta.env.VITE_FIREBASE_APP_ID
 );
 
-const firebaseConfig = hasCustomEnvConfig
+const firebaseConfig: FirebaseAppletConfig | null = hasCustomEnvConfig
   ? {
       apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
       authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -17,14 +35,21 @@ const firebaseConfig = hasCustomEnvConfig
       storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
       messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
       appId: import.meta.env.VITE_FIREBASE_APP_ID,
+      firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID,
     }
-  : firebaseAppletConfig;
+  : firebaseAppletConfig?.apiKey
+    ? firebaseAppletConfig
+    : null;
 
-const app = initializeApp(firebaseConfig);
-export const db = hasCustomEnvConfig
-  ? getFirestore(app)
-  : getFirestore(app, firebaseAppletConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+const app = firebaseConfig ? initializeApp(firebaseConfig) : null;
+
+export const db: Firestore | null = app
+  ? firebaseConfig?.firestoreDatabaseId
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app)
+  : null;
+
+export const auth: Auth | null = app ? getAuth(app) : null;
 export const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: 'select_account' });
 
@@ -62,13 +87,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((p) => ({
+        auth?.currentUser?.providerData?.map((p) => ({
           providerId: p.providerId,
           email: p.email,
         })) || [],
@@ -81,6 +106,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (!db) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
