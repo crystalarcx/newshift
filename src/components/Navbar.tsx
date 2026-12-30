@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Clock, FileSpreadsheet, LogIn, LogOut, Loader2, Coins, AlertCircle, X } from 'lucide-react';
 import { OvertimeRecord } from '../types';
 import { auth, provider } from '../lib/firebase';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, getRedirectResult, signOut } from 'firebase/auth';
 
 interface NavbarProps {
   activeTab: 'generator' | 'script';
@@ -16,8 +16,30 @@ interface NavbarProps {
   user: any;
 }
 
+const isEmbeddedIframe = (): boolean => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+};
+
+const isWindowOpenError = (error: unknown): boolean => {
+  const code = (error as { code?: string })?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    message.includes('window.open')
+  );
+};
+
 const getAuthErrorMessage = (error: unknown): string => {
   const code = (error as { code?: string })?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('window.open')) {
+    return '目前瀏覽環境不支援彈出視窗 (window.open)，請改用一般電腦瀏覽器分頁開啟（或點擊「在新分頁開啟」）後再登入。';
+  }
   switch (code) {
     case 'auth/popup-blocked':
       return '登入視窗被瀏覽器封鎖，請允許此網站顯示彈出視窗後再試一次。';
@@ -51,17 +73,48 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!auth) return;
+    getRedirectResult(auth).catch((error) => {
+      console.error('Redirect login failed:', error);
+      setAuthError(getAuthErrorMessage(error));
+    });
+  }, []);
+
   const handleLogin = async () => {
     setAuthError(null);
     if (!auth) {
-      setAuthError('系統驗證服務尚未正確設定，請重新整理頁面後再試。');
+      setAuthError('系統驗證服務尚未正確設定，請確認環境變數後重新整理頁面。');
       return;
     }
+
+    const canUsePopup = typeof window !== 'undefined' && typeof window.open === 'function';
+    const inIframe = isEmbeddedIframe();
+
     setIsAuthLoading(true);
     try {
+      if (!canUsePopup) {
+        if (!inIframe) {
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+        setAuthError('目前內嵌預覽視窗停用了彈出視窗功能，請點右上角「在新分頁開啟」或直接開啟正式網址再進行 Google 登入。');
+        return;
+      }
+
       await signInWithPopup(auth, provider);
     } catch (error) {
       console.error('Login failed:', error);
+      if (isWindowOpenError(error) && !inIframe) {
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirectError) {
+          console.error('Redirect fallback failed:', redirectError);
+          setAuthError(getAuthErrorMessage(redirectError));
+          return;
+        }
+      }
       setAuthError(getAuthErrorMessage(error));
     } finally {
       setIsAuthLoading(false);
